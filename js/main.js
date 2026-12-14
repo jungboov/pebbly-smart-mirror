@@ -12,8 +12,11 @@ document.addEventListener('mousemove', () => {
 // 1분마다(그리고 가려질 때·떠날 때) 살아 있던 때·배터리, 화면이 꺼지거나 가려진 때, 보이는 채로 화면 켜 두기가 풀린 때(기기가 거둬 감)·켜 두기를 못 잡은 까닭
 // 다음에 켤 때 새로고침(새벽 4시·새 판 — 같은 화면이 이어짐)이 아니면 앱이 닫혔다 다시 열린 것 → 한 줄로 남겨(최근 5개) 설정 아래 판 번호 밑에 보여 줌
 // 기록은 가장 나중에 켜진 화면만 씀(크롬 탭과 설치한 앱을 같이 열어 둬도 서로 덮지 않게). 폰 설정 화면(?remote)은 안 씀
+// 2026-12-13 또 닫혀서(주기적으로) '화면 켜진 채로 닫힘'을 더 가르려고 더 적음: 크롬 판(다시 켰을 때 바뀌었으면 크롬 업데이트가 닫은 것) ·
+// 켠 지 얼마 만에 닫혔는지(새벽·새 판 새로고침을 건너 처음 켠 때부터) · 이 화면의 JS 메모리(켜고 1분 → 마지막 — 점점 늘다 닫히면 메모리 부족)
 const LIFE = 'mirror3_life', OFFS = 'mirror3_offs';
-const life = { id: Date.now(), a: Date.now(), h: 0, w: 0, wf: '', b: -1, c: false, tab: matchMedia('(display-mode: browser)').matches };
+// s: 처음 켠 때, sx: 옛 판(v138까지 — 처음 켠 때를 안 적음)에서 넘겨받아 이 화면이 뜬 때만 앎 → '켠 지 N 넘게'
+const life = { id: Date.now(), s: Date.now(), sx: 0, a: Date.now(), h: 0, w: 0, wf: '', b: -1, c: false, tab: matchMedia('(display-mode: browser)').matches, cv: '', m: 0, m0: 0 };
 let battery = null;
 function lifeSave() {
   if (REMOTE) return;
@@ -21,17 +24,39 @@ function lifeSave() {
     const cur = JSON.parse(localStorage.getItem(LIFE) || 'null');
     if (cur && cur.id > life.id) return;   // 뒤에 켜진 화면이 있으면 그쪽이 씀
     if (battery) { life.b = Math.round(battery.level * 100); life.c = battery.charging; }
+    const pm = performance.memory;   // 크롬만
+    if (pm && pm.usedJSHeapSize) { life.m = Math.round(pm.usedJSHeapSize / 1048576); if (!life.m0 && performance.now() > 50e3) life.m0 = life.m; }
     life.a = Date.now();
     localStorage.setItem(LIFE, JSON.stringify(life));
   } catch (e) {}
 }
+// 크롬 판: 바로는 주 번호만(UA 줄임 — 143.0.0.0), 곧 전체 번호(143.0.7499.40)로 바꾸고 방금 남긴 닫힌 기록의 '다시 켠 판'도 고침
+function lifeChrome() {
+  life.cv = (navigator.userAgent.match(/Chrome\/([\d.]+)/) || [])[1] || '';
+  const uad = navigator.userAgentData;
+  if (!uad || !uad.getHighEntropyValues) return;
+  uad.getHighEntropyValues(['fullVersionList']).then(d => {
+    const l = d.fullVersionList || [], b = l.find(x => x.brand === 'Google Chrome') || l.find(x => /Chrom/.test(x.brand));
+    if (!b || !b.version) return;
+    life.cv = b.version;
+    try {
+      const offs = JSON.parse(localStorage.getItem(OFFS) || '[]');
+      if (offs[0] && offs[0].on === life.id) { offs[0].cv2 = life.cv; localStorage.setItem(OFFS, JSON.stringify(offs)); }
+    } catch (e) {}
+    lifeSave(); renderLife();
+  }).catch(() => {});
+}
 function lifeStart() {
   if (REMOTE) return;
+  lifeChrome();
   try {
     const prev = JSON.parse(localStorage.getItem(LIFE) || 'null'), nav = (performance.getEntriesByType('navigation')[0] || {}).type;
+    const ps = prev && (prev.s || prev.id), psx = prev && (prev.s ? prev.sx || 0 : 1);
+    if (prev && nav === 'reload') { life.s = ps; life.sx = psx; }   // 새로고침은 같은 화면이 이어짐 — 처음 켠 때를 넘겨받음
     if (prev && nav !== 'reload') {
       const offs = JSON.parse(localStorage.getItem(OFFS) || '[]');
-      offs.unshift({ a: prev.a, h: prev.h, w: prev.w, wf: prev.wf, b: prev.b, c: prev.c, tab: prev.tab, on: life.id });
+      offs.unshift({ a: prev.a, h: prev.h, w: prev.w, wf: prev.wf, b: prev.b, c: prev.c, tab: prev.tab,
+        s: ps, sx: psx, m: prev.m, m0: prev.m0, cv: prev.cv, cv2: life.cv, on: life.id });
       localStorage.setItem(OFFS, JSON.stringify(offs.slice(0, 5)));
     }
   } catch (e) {}
@@ -42,7 +67,7 @@ function lifeStart() {
   window.addEventListener('pagehide', lifeSave);
   renderLife();
 }
-// 설정 아래: 11/23 03:12쯤 닫힘 (화면 켜진 채로 · 배터리 80% 충전 중) → 07:40 다시 켬 — 최근 3개
+// 설정 아래: 11/23 03:12쯤 닫힘 (화면 켜진 채로 · 크롬 업데이트 143.0.7499.40 → 143.0.7499.52 · 켠 지 2일 5시간 · 메모리 38→52MB · 배터리 80% 충전 중) → 07:40 다시 켬 — 최근 3개
 function renderLife() {
   const el = $('set-life');
   let offs = [];
@@ -52,8 +77,14 @@ function renderLife() {
   const hm = ms => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const dt = ms => { const d = new Date(ms); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm(ms); };
   const day = ms => new Date(ms).toDateString();
+  const dur = ms => { const m = Math.max(1, Math.round(ms / 60e3)), h = Math.floor(m / 60), d = Math.floor(h / 24);
+    return d ? d + '일' + (h % 24 ? ' ' + (h % 24) + '시간' : '') : h ? h + '시간' + (m % 60 ? ' ' + (m % 60) + '분' : '') : m + '분'; };
+  // 주 번호만 아는 쪽(143.0.0.0 — 전체 번호를 받기 전에 닫힘)이 있으면 주 번호끼리만 견줌
+  const rough = v => /\.0\.0$/.test(v), cvUp = (a, b) => !!(a && b) && (rough(a) || rough(b) ? a.split('.')[0] !== b.split('.')[0] : a !== b);
   el.innerHTML = (life.wf ? `지금 화면 켜 두기를 못 잡음 (${life.wf})` : '') + (offs.length ? (life.wf ? '<br>' : '') + '닫힌 기록' : '') + offs.slice(0, 3).map(o =>
     '<br>' + dt(o.a) + (o.h ? ` 뒤 닫힘 (${hm(o.h)} 화면 꺼짐·가려짐` : '쯤 닫힘 (화면 켜진 채로') +
+    (cvUp(o.cv, o.cv2) ? ` · 크롬 업데이트 ${o.cv} → ${o.cv2}` : '') + (o.s ? ` · 켠 지 ${dur(o.a - o.s)}${o.sx ? ' 넘게' : ''}` : '') +
+    (o.m ? ` · 메모리 ${o.m0 && o.m0 !== o.m ? o.m0 + '→' : ''}${o.m}MB` : '') +
     (o.w ? ` · ${hm(o.w)} 켜 두기 풀림` : '') + (o.wf ? ` · 켜 두기 못 잡음 ${o.wf}` : '') +
     (o.b >= 0 ? ` · 배터리 ${o.b}%${o.c ? ' 충전 중' : ''}` : '') + (o.tab ? ' · 크롬 탭' : '') +
     `) → ${day(o.on) === day(o.a) ? hm(o.on) : dt(o.on)} 다시 켬`).join('');
